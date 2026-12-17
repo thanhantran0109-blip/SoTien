@@ -660,6 +660,15 @@ function migrate(s){
     }
     s._mig = [...mk];
   }
+  /* Dọn trùng: mỗi khoản chi chỉ một khoản chờ hoàn; đã nhận tiền thì bỏ các khoản chờ còn treo */
+  { const mk = new Set(s._mig || []), sk = s.skipped || {}, got = new Set(s.tx.filter(t => t.refund && t.srcId).map(t => t.srcId));
+    const paidOf = p => s.tx.find(t => t.planKey && t.planKey.split('|')[0] === p.id);
+    for (const p of s.plans || []){ if (!p.refund || p.repeat !== 'once') continue; const t = paidOf(p); if (t && t.planKey !== p.id + '|' + p.start){ t.planKey = p.id + '|' + p.start; mk.add('tx-' + t.date.slice(0,7)); } }
+    const open = (s.plans || []).filter(p => p.refund && p.srcId && !paidOf(p) && !sk[p.id + '|' + p.start]), drop = new Set(), seen = {};
+    for (const p of open){ if (got.has(p.srcId)) drop.add(p); else { if (seen[p.srcId]) drop.add(seen[p.srcId]); seen[p.srcId] = p; } }
+    if (drop.size){ s.plans = s.plans.filter(p => !drop.has(p)); mk.add('meta'); }
+    if (mk.size) s._mig = [...mk];
+  }
   return s;
 }
 /* Chi theo nhóm trong một tháng: đã chi thực tế, và dự kiến (khoản Kế hoạch chưa ghi) nếu tháng chưa qua */
@@ -1274,11 +1283,20 @@ function linkIdx(){
   if (_li && _li.tx === S.tx && _li.n === S.tx.length && _li.pl === S.plans && _li.pn === S.plans.length) return _li;
   const paid = new Set(S.tx.filter(t => t.planKey).map(t => t.planKey)), by = {};
   const g = id => by[id] || (by[id] = {plan: null, pend: 0, pendDate: '', pendKey: '', got: 0, recv: []});
-  for (const p of S.plans) if (p.refund && p.srcId){ const o = g(p.srcId); o.plan = p; const key = p.id + '|' + p.start; if (!paid.has(key) && !S.skipped[key]){ o.pend = -p.amount; o.pendDate = p.start; o.pendKey = key; } }
+  for (const p of S.plans) if (p.refund && p.srcId){ const o = g(p.srcId), key = p.id + '|' + p.start; if (!paid.has(key) && !S.skipped[key]){ o.plan = p; o.pend = -p.amount; o.pendDate = p.start; o.pendKey = key; } else if (!o.pend) o.plan = p; }
   for (const t of S.tx) if (t.refund && t.srcId){ const o = g(t.srcId); o.got += -t.amount; o.recv.push(t); }
   return _li = {tx: S.tx, n: S.tx.length, pl: S.plans, pn: S.plans.length, by};
 }
 const insInfo = t => (t && linkIdx().by[t.id]) || null;
+const planPaid = p => S.tx.some(t => t.planKey && t.planKey.split('|')[0] === p.id) || !!S.skipped[p.id + '|' + p.start];
+/* Đổi ngày một kế hoạch "một lần": chuyển luôn dấu đã trả / bỏ qua sang ngày mới để không hiện lại */
+function rekeyPlan(p, oldStart){
+  if (!oldStart || oldStart === p.start) return [];
+  const o = p.id + '|' + oldStart, n = p.id + '|' + p.start, ks = [];
+  for (const t of S.tx) if (t.planKey === o){ t.planKey = n; ks.push(txKey(t)); }
+  if (S.skipped[o]){ S.skipped[n] = S.skipped[o]; delete S.skipped[o]; }
+  return ks;
+}
 const srcOf = x => x && x.srcId ? S.tx.find(t => t.id === x.srcId) : null;
 const srcLabel = x => { const o = srcOf(x); return o ? 'của: ' + esc(o.note || catById(o.categoryId).name) + ' · ' + fmtDate(o.date) : ''; };
 function insLine(t){
@@ -1300,7 +1318,9 @@ function openRefund(t, p, key, back){
   $('#rSave').onclick = () => { const v = readAmt('rAmt'), date = $('#rDate').value, acc = $('#rAcc').value; if (!v) return $('#rErr').textContent = 'Nhập số tiền lớn hơn 0.'; if (!date) return $('#rErr').textContent = 'Chọn ngày nhận.';
     if (t){ const old = txKey(t); Object.assign(t, {amount: -v, date, accountId: acc}); commit([old, txKey(t)]); back ? back() : closeSheet(); toast('Đã cập nhật'); return; }
     const n = {id: uid8(), type: 'expense', refund: true, amount: -v, categoryId: p.categoryId, accountId: acc, date, note: p.name, planKey: key, ...(p.srcId ? {srcId: p.srcId} : {}), ...(p.memberId ? {memberId: p.memberId} : {})};
-    S.tx.push(n); commit([txKey(n)]); back ? back() : closeSheet(); toast(`Đã ghi ${fmtN(v)} ₫ bảo hiểm hoàn, trừ vào chi ${catById(p.categoryId).name}`); };
+    S.tx.push(n);
+    const ks = [txKey(n)]; if (p.srcId){ const before = S.plans.length; S.plans = S.plans.filter(q => q === p || !(q.refund && q.srcId === p.srcId && !planPaid(q))); if (S.plans.length !== before) ks.push('meta'); }
+    commit(ks); back ? back() : closeSheet(); toast(`Đã ghi ${fmtN(v)} ₫ bảo hiểm hoàn, trừ vào chi ${catById(p.categoryId).name}`); };
   if (t) armDelete($('#rDel'), () => { S.tx = S.tx.filter(x => x.id !== t.id); commit([txKey(t)]); back ? back() : closeSheet(); toast('Đã xoá'); });
 }
 function openRefundPlan(p, back){
@@ -1314,7 +1334,7 @@ function openRefundPlan(p, back){
     <div class="actions"><button class="btn del" id="rpDel">Xoá</button><button class="btn pri" id="rpSave">Lưu</button></div>`);
   bindAmt('rpAmt'); $('#xClose').onclick = closeSheet;
   $('#rpSave').onclick = () => { const v = readAmt('rpAmt'), d = $('#rpDate').value; if (!v) return $('#rpErr').textContent = 'Nhập số tiền lớn hơn 0.'; if (!d) return $('#rpErr').textContent = 'Chọn ngày dự kiến.';
-    Object.assign(p, {name: $('#rpName').value.trim() || p.name, amount: -v, start: d, accountId: $('#rpAcc').value}); commit(['meta']); back ? back() : closeSheet(); toast('Đã cập nhật'); };
+    const old = p.start; Object.assign(p, {name: $('#rpName').value.trim() || p.name, amount: -v, start: d, accountId: $('#rpAcc').value}); commit(['meta', ...rekeyPlan(p, old)]); back ? back() : closeSheet(); toast('Đã cập nhật'); };
   armDelete($('#rpDel'), () => { S.plans = S.plans.filter(x => x.id !== p.id); commit(['meta']); back ? back() : closeSheet(); toast('Đã xoá khoản chờ hoàn'); });
 }
 function openTx(t, preset){
@@ -1469,7 +1489,11 @@ function openTx(t, preset){
         if (iDate && iDate < date) return err('Ngày dự kiến nhận phải sau ngày trả.');
         if (t && !iDate && addDays(date, 30) < TODAY) return err('Chọn ngày dự kiến nhận.');
         const label = note || catById(cat).name;
-        delete obj.insNo; S.plans.push({id: 'p-' + uid8(), type: 'expense', refund: true, srcId: obj.id, name: 'Bảo hiểm hoàn: ' + label, amount: -ia, categoryId: cat, accountId, start: iDate || addDays(date, 30), repeat: 'once', end: '', note: '', ...(mem ? {memberId: mem} : {})});
+        delete obj.insNo;
+        const np = {type: 'expense', refund: true, srcId: obj.id, name: 'Bảo hiểm hoàn: ' + label, amount: -ia, categoryId: cat, accountId, start: iDate || addDays(date, 30), repeat: 'once', end: '', note: '', ...(mem ? {memberId: mem} : {})};
+        const ex = S.plans.filter(p => p.refund && !planPaid(p) && (p.srcId === obj.id || (!p.srcId && p.categoryId === cat && p.accountId === accountId && p.start >= date)));
+        if (ex.length){ const k = ex[ex.length - 1], old = k.start; Object.assign(k, np); keysExtra.push(...rekeyPlan(k, old)); S.plans = S.plans.filter(p => p === k || !ex.includes(p)); }
+        else S.plans.push({id: 'p-' + uid8(), ...np});
         keysExtra.push('meta');
         insMsg = `Đã ghi ${fmtN(amount)} ₫ chi tiêu, dự kiến bảo hiểm hoàn ${fmtN(ia)} ₫`;
       }
