@@ -1044,18 +1044,30 @@ function vBudget(){
   h += `<section><h2>Chưa đặt ngân sách</h2><div class="card list">${noB.map(r => `<button class="item" data-bud="${r.c.id}">${dotFor(r.c)}<span class="main"><span class="t" style="display:block">${esc(r.c.name)}</span><span class="s" style="display:block">Đã chi ${money(r.sp)}${r.pl?' · dự kiến thêm '+money(r.pl):''}</span></span><span class="mini">Đặt</span></button>`).join('') || '<div class="empty">Mọi danh mục chi đều đã có ngân sách.</div>'}</div></section>`;
   return h;
 }
+let openDet = {};
 function vPlan(){
   const items = planItems(viewM+'-01', monthEnd(viewM));
   const out = items.filter(i => i.p.type==='expense' && i.st !== 'skip').reduce((s,i) => s + i.p.amount, 0);
   const inn = items.filter(i => i.p.type==='income' && i.st !== 'skip').reduce((s,i) => s + i.p.amount, 0);
   const pend = items.filter(i => (i.st==='due'||i.st==='overdue') && !isDebtPlan(i.p)).reduce((s,i) => s + (i.p.type==='income'?i.p.amount:-i.p.amount), 0);
   let h = `<div class="tiles"><div class="tile"><div class="lbl">Định kỳ chi</div><div class="v num exp">${short(out)}</div></div><div class="tile"><div class="lbl">Định kỳ thu</div><div class="v num inc">${short(inn)}</div></div><div class="tile"><div class="lbl">Chưa ghi nhận</div><div class="v num">${short(pend)}</div></div></div>`;
-  h += `<section><h2>Lịch ${mShort(viewM).replace('T','tháng ')}</h2><div class="card list">${items.length ? items.map(i => planRow(i, true)).join('') : '<div class="empty">Không có khoản định kỳ nào trong tháng này.</div>'}</div></section>`;
-  h += `<section><h2>Các khoản định mức <button data-act="newplan">Thêm khoản</button></h2><div class="card list">${S.plans.length ? S.plans.map(p => {
+  /* Lịch tháng: khoản cần trả/nhận lên trước (quá hạn, rồi theo ngày); khoản đã ghi nhận/bỏ qua xuống cuối, thu gọn được */
+  const todo = items.filter(i => i.st === 'due' || i.st === 'overdue').sort((a,b) => (a.st === 'overdue' ? 0 : 1) - (b.st === 'overdue' ? 0 : 1) || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
+  const doneM = items.filter(i => i.st === 'paid' || i.st === 'skip');
+  h += `<section><h2>Lịch ${mShort(viewM).replace('T','tháng ')}</h2><div class="card list">${todo.length ? todo.map(i => planRow(i, true)).join('') : `<div class="empty">${items.length ? 'Đã ghi nhận hết các khoản trong tháng này.' : 'Không có khoản định kỳ nào trong tháng này.'}</div>`}</div>
+    ${doneM.length ? `<details class="settled" data-det="planDoneM" ${openDet.planDoneM ? 'open' : ''}><summary>Đã ghi nhận (${doneM.length})</summary><div class="card list">${doneM.map(i => planRow(i, true)).join('')}</div></details>` : ''}</section>`;
+  /* Định mức: khoản một lần đã xong tách xuống "Đã xong"; khoản định kỳ luôn giữ trong danh sách */
+  const paidK = new Set(S.tx.filter(t => t.planKey).map(t => t.planKey)), balD = S.plans.some(isDebtPlan) ? balances() : {};
+  const onceDone = p => p.repeat === 'once' && (paidK.has(p.id + '|' + p.start) || !!S.skipped[p.id + '|' + p.start] || (isDebtPlan(p) && debtOwed(p.debtId, balD) <= 0));
+  const doneOn = p => { const t = S.tx.find(x => x.planKey === p.id + '|' + p.start); return t ? t.date : p.start; };
+  const active = S.plans.filter(p => !onceDone(p)), finished = S.plans.filter(onceDone).sort((a,b) => doneOn(a) < doneOn(b) ? 1 : -1);
+  h += `<section><h2>Các khoản định mức <button data-act="newplan">Thêm khoản</button></h2><div class="card list">${active.length ? active.map(p => {
       const nx = planItems(TODAY, addDays(TODAY, 800)).find(i => i.p.id === p.id && i.st === 'due');
       if (isDebtPlan(p)) return `<button class="item" data-plan="${p.id}"><span class="dot" style="background:${p.type === 'repay' ? '#B5651D' : '#5468C9'}">${p.type === 'repay' ? 'N' : 'CV'}</span><span class="main"><span class="t" style="display:block">${esc(p.name)}</span><span class="s" style="display:block">${REPEAT[p.repeat]}${nx ? ' · kỳ tới ' + dLabel(nx.d) : ' · đã xong'}</span></span><span class="amt num">${fmtN(p.amount)} ₫</span></button>`;
       return `<button class="item" data-plan="${p.id}">${dotFor(catById(p.categoryId))}<span class="main"><span class="t" style="display:block">${esc(p.name)}</span><span class="s" style="display:block">${REPEAT[p.repeat]}${nx ? ' · kỳ tới ' + dLabel(nx.d) : ' · đã kết thúc'}</span></span><span class="amt num ${p.type==='income'||p.amount<0?'inc':''}">${p.type==='income'||p.amount<0?'+':'−'}${fmtN(Math.abs(p.amount))} ₫</span></button>`; }).join('')
-    : '<div class="empty">Thêm các khoản phải trả trong tương lai: tiền nhà, học phí, bảo hiểm, trả góp… App sẽ nhắc và tính vào số dư dự kiến.</div>'}</div></section>`;
+    : `<div class="empty">${finished.length ? 'Không còn khoản nào đang chờ.' : 'Thêm các khoản phải trả trong tương lai: tiền nhà, học phí, bảo hiểm, trả góp… App sẽ nhắc và tính vào số dư dự kiến.'}</div>`}</div>
+    ${finished.length ? `<details class="settled" data-det="planDone" ${openDet.planDone ? 'open' : ''}><summary>Đã xong (${finished.length})</summary><div class="card list">${finished.map(p => `<button class="item" data-plan="${p.id}" style="opacity:.65">${isDebtPlan(p) ? `<span class="dot" style="background:${p.type === 'repay' ? '#B5651D' : '#5468C9'}">${p.type === 'repay' ? 'N' : 'CV'}</span>` : dotFor(catById(p.categoryId))}<span class="main"><span class="t" style="display:block">${esc(p.name)}</span><span class="s" style="display:block">Một lần · xong ${fmtDate(doneOn(p))}</span></span><span class="amt num">${p.type==='income'||p.amount<0?'+':'−'}${fmtN(Math.abs(p.amount))} ₫</span></button>`).join('')}
+      <div style="padding:10px 12px"><button class="btn del" id="clrDone" style="width:100%">Xoá tất cả đã xong</button><p class="note" style="margin:6px 0 0">Giao dịch đã ghi vẫn giữ nguyên, chỉ xoá các dòng nhắc này.</p></div></div></details>` : ''}</section>`;
   return h;
 }
 function vReport(){
@@ -1116,6 +1128,13 @@ function bindMain(){
   m.querySelectorAll('[data-catv]').forEach(b => b.onclick = () => openCatView(b.dataset.catv, !!b.dataset.exact));
   m.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => openWalletView(S.accounts.find(a => a.id === b.dataset.acc)));
   m.querySelectorAll('[data-bud]').forEach(b => b.onclick = () => needReal(() => openBudget(b.dataset.bud)));
+  m.querySelectorAll('details[data-det]').forEach(d => d.ontoggle = () => { openDet[d.dataset.det] = d.open; });
+  if ($('#clrDone')) armDelete($('#clrDone'), () => needReal(() => {
+    const paidK = new Set(S.tx.filter(t => t.planKey).map(t => t.planKey)), bal = balances();
+    const gone = S.plans.filter(p => p.repeat === 'once' && (paidK.has(p.id + '|' + p.start) || S.skipped[p.id + '|' + p.start] || (isDebtPlan(p) && debtOwed(p.debtId, bal) <= 0)));
+    const ids = new Set(gone.map(p => p.id)); S.plans = S.plans.filter(p => !ids.has(p.id));
+    for (const k in S.skipped) if (ids.has(k.split('|')[0])) delete S.skipped[k];
+    commit(['meta']); toast('Đã xoá ' + gone.length + ' khoản đã xong'); }));
   m.querySelectorAll('[data-plan]').forEach(b => b.onclick = () => needReal(() => { const p = S.plans.find(x => x.id === b.dataset.plan); if (isDebtPlan(p)){ const a = S.accounts.find(x => x.id === p.debtId); if (a) openDebtPlan(a, p); } else if (p.refund) (srcOf(p) ? openTx(srcOf(p)) : openRefundPlan(p)); else openPlan(p); }));
   m.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => needReal(() => payPlan(b.dataset.pay)));
   m.querySelectorAll('[data-skip]').forEach(b => b.onclick = () => needReal(() => { S.skipped[b.dataset.skip] = true; commit(['meta']); toast('Đã bỏ qua kỳ này'); }));
